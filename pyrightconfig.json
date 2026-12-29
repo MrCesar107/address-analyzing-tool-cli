@@ -1,0 +1,16 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.13",
+  "include": [
+    "main.py",
+    "src",
+    "tests"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".pytest_cache",
+    "venv",
+    ".venv",
+    "logs"
+  ]
+}

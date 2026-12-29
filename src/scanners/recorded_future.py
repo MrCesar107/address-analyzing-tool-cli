@@ -12,7 +12,7 @@ from src.core.logger import logger
 import requests
 
 class RecordedFutureScanner(BaseScanner):
-  def __init__(self, api_key: str, base_url: str, timeout: int = settings.REQUEST_TIMEOUT):
+  def __init__(self, api_key: str | None, base_url: str, timeout: int = settings.REQUEST_TIMEOUT):
     super().__init__(api_key, base_url)
     self.timeout = timeout
     headers = {"Accept": "application/json"}

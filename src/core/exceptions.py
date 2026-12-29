@@ -5,6 +5,9 @@
 # GNU GPL3 License
 # =========================================
 
+from typing import Any
+
+
 class ScannerError(Exception):
   # Base exception for scanning-related errors
   pass
@@ -23,9 +26,9 @@ class APIError(ScannerError):
   def __init__(
     self,
     message: str,
-    status_code: int = None,
-    response_body: str = None,
-    validation_errors: list = None,
+    status_code: int | None = None,
+    response_body: str | None = None,
+    validation_errors: list[Any] | None = None,
   ):
     super().__init__(message)
     self.status_code = status_code

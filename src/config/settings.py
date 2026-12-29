@@ -6,6 +6,7 @@
 # =========================================
 
 import os
+from datetime import tzinfo
 from typing import Dict
 from dataclasses import dataclass
 from pytz import timezone
@@ -15,7 +16,7 @@ load_dotenv()
 
 @dataclass(frozen=True)
 class Settings:
-  TIMEZONE: timezone = timezone("America/Mexico_City")
+  TIMEZONE: tzinfo = timezone("America/Mexico_City")
   REQUEST_TIMEOUT: int = 30
   MAX_RETRIES: int = 3
   CACHE_TTL: int = 3600 #seconds

@@ -3,6 +3,7 @@ import pytest
 import tempfile
 import os
 import csv
+from pathlib import Path
 from unittest.mock import MagicMock
 from src.utils.url_file_processor import URLFileProcessor
 
@@ -24,7 +25,7 @@ def test_create_new_control_file():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Override the control_file attribute
         processor.control_file = control_file_path
@@ -52,7 +53,7 @@ def test_read_control_file():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Set up the file
         setup_control_file(control_file_path, [["RecordedFuture", "https://example.com", "scan123", "false"]])
@@ -77,7 +78,7 @@ def test_read_control_file_with_multiple_entries():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Set up the file with multiple entries
         setup_control_file(control_file_path, [
@@ -104,7 +105,7 @@ def test_check_scan_status_with_error():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Set up the file
         setup_control_file(control_file_path, [["RecordedFuture", "https://example.com", "scan123", "false"]])
@@ -135,7 +136,7 @@ def test_create_new_control_file_stores_bool_and_polls():
     processor.urls = ["https://example.com"]
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        processor.control_file = os.path.join(temp_dir, "urls_control.txt")
+        processor.control_file = Path(temp_dir) / "urls_control.txt"
         processor._create_new_control_file()
 
         assert processor.control_urls == [["HybridAnalysis", "https://example.com", "ha123", False]]
@@ -156,7 +157,7 @@ def test_create_new_control_file_missing_scan_id_records_error():
     processor.urls = ["https://example.com"]
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         processor.control_file = control_file_path
         processor._create_new_control_file()
 
@@ -177,7 +178,7 @@ def test_check_scan_status_resumed_with_error_row_completes():
     mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = {"completed": True}
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         setup_control_file(control_file_path, [
             ["HybridAnalysis", "https://bad.example.com", "error", "HybridAnalysis API error (status=400)"],
             ["RecordedFuture", "https://bad.example.com", "rf123", "false"],
@@ -205,8 +206,6 @@ def test_check_scan_status_resumed_with_error_row_completes():
 
 def test_generate_results_preserves_ha_headers_when_first_url_failed():
     """Verify a HybridAnalysis 400 on the first URL does not drop ha_* columns for other URLs."""
-    from pathlib import Path
-
     mock_scanners = {
         "RecordedFuture": MagicMock(),
         "HybridAnalysis": MagicMock(),
@@ -233,6 +232,7 @@ def test_generate_results_preserves_ha_headers_when_first_url_failed():
 
         with open(results_path, 'r', newline='', encoding='utf-8') as f:
             reader = csv.DictReader(f)
+            assert reader.fieldnames is not None
             assert "ha_crowdstrike_ml" in reader.fieldnames
             assert "rf_static1" in reader.fieldnames
             rows = list(reader)
@@ -243,8 +243,6 @@ def test_generate_results_preserves_ha_headers_when_first_url_failed():
 
 def test_generate_results_empty_does_not_crash():
     """Verify _generate_results returns cleanly when no scans succeeded."""
-    from pathlib import Path
-
     mock_scanners = {"HybridAnalysis": MagicMock()}
     with tempfile.TemporaryDirectory() as temp_dir:
         results_path = Path(temp_dir) / "scan_results.csv"
@@ -289,7 +287,7 @@ def test_check_scan_status_recorded_future_terminal_states(rf_response):
     mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = rf_response
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         processor = URLFileProcessor(scanners=mock_scanners)
         processor.control_file = control_file_path
         processor.control_urls = [["RecordedFuture", "https://example.com", "rf123", False]]
@@ -316,7 +314,7 @@ def test_check_scan_status_permanent_4xx_stops_polling_while_5xx_retries():
     )
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         processor = URLFileProcessor(scanners=mock_scanners)
         processor.control_file = control_file_path
         processor.control_urls = [
@@ -334,8 +332,6 @@ def test_check_scan_status_permanent_4xx_stops_polling_while_5xx_retries():
 
 def test_generate_results_reuses_cached_poll_results():
     """Verify _generate_results reuses cached results from _check_scan_status without duplicate GETs."""
-    from pathlib import Path
-
     mock_scanners = {"RecordedFuture": MagicMock()}
     mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = {
         "status": "reported",
@@ -344,7 +340,7 @@ def test_generate_results_reuses_cached_poll_results():
     }
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         results_path = Path(temp_dir) / "scan_results.csv"
         processor = URLFileProcessor(scanners=mock_scanners, results_file=str(results_path))
         processor.control_file = control_file_path

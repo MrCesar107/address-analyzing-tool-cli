@@ -1,11 +1,10 @@
 # tests/utils/test_url_file_processor_simple.py
 """Simplified tests for URLFileProcessor using real files."""
 
-import pytest
 import csv
 import tempfile
-import os
-from unittest.mock import patch, MagicMock
+from pathlib import Path
+from unittest.mock import MagicMock
 from src.utils.url_file_processor import URLFileProcessor
 
 
@@ -25,7 +24,7 @@ def test_create_new_control_file():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Override the control_file attribute
         processor = URLFileProcessor(scanners=mock_scanners)
@@ -33,7 +32,7 @@ def test_create_new_control_file():
         processor.urls = ["https://example.com"]
         
         # Ensure control file doesn't exist initially
-        assert not os.path.exists(control_file_path)
+        assert not control_file_path.exists()
         
         # Call the method
         processor._create_new_control_file()
@@ -52,7 +51,7 @@ def test_read_control_file():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Set up the file
         setup_control_file(control_file_path, [["RecordedFuture", "https://example.com", "scan123", "false"]])
@@ -76,7 +75,7 @@ def test_check_scan_status_with_error():
     
     # Create a temporary directory and file
     with tempfile.TemporaryDirectory() as temp_dir:
-        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        control_file_path = Path(temp_dir) / "urls_control.txt"
         
         # Set up the file
         setup_control_file(control_file_path, [["RecordedFuture", "https://example.com", "scan123", "false"]])

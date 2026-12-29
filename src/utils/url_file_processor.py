@@ -105,7 +105,7 @@ class URLFileProcessor:
             state = state.lower() == 'true'
           self.control_urls.append([engine, url, scan_id, state])
 
-  def _check_scan_status(self) -> None:
+  def _check_scan_status(self) -> type[schedule.CancelJob] | None:
     updated_control_urls = []
     all_completed = True
 
@@ -147,7 +147,7 @@ class URLFileProcessor:
       self.file_control_check = True
       return schedule.CancelJob
 
-  def _extract_scan_data(self, engine: str, result: Dict, scan_id: str = None) -> Dict:
+  def _extract_scan_data(self, engine: str, result: Dict, scan_id: str | None = None) -> Dict:
     """Extracts and formats scan results from different engines into a standardized format"""
     data = {}
 
@@ -265,7 +265,7 @@ class URLFileProcessor:
       ha_headers = sorted(h for h in all_header_set if h.startswith('ha_'))
       rf_headers = sorted(h for h in all_header_set if h.startswith('rf_'))
       extra_headers = list(dict.fromkeys(
-        h for h in existing_headers + headers
+        h for h in list(existing_headers) + headers
         if h not in base_headers and not h.startswith('ha_') and not h.startswith('rf_')
       ))
       merged_headers = base_headers + ha_headers + rf_headers + extra_headers
