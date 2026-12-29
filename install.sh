@@ -166,12 +166,12 @@ find_venv_python() {
 
 find_elevation_cmd() {
     if command -v sudo >/dev/null 2>&1; then
-        if sudo -n true >/dev/null 2>&1 || [ -t 0 ]; then
+        if sudo -n true >/dev/null 2>&1 || [ -t 0 ] || ( : < /dev/tty ) 2>/dev/null; then
             printf '%s\n' "sudo"
             return 0
         fi
     fi
-    if command -v doas >/dev/null 2>&1 && [ -t 0 ]; then
+    if command -v doas >/dev/null 2>&1 && { [ -t 0 ] || ( : < /dev/tty ) 2>/dev/null; }; then
         printf '%s\n' "doas"
         return 0
     fi
@@ -204,11 +204,36 @@ install_wrapper_elevated() {
     _iwe_cmd="$2"
     _iwe_target="${_iwe_dir%/}/$SCRIPT_NAME"
     check_target_not_dir "$_iwe_target" || return 1
-    "$_iwe_cmd" mkdir -p "$_iwe_dir" || return 1
-    if [ -L "$_iwe_target" ]; then
-        "$_iwe_cmd" rm -f "$_iwe_target" || return 1
+    "$_iwe_cmd" sh -c '
+        set -eu
+        dir="$1"
+        src="$2"
+        target="$3"
+        mkdir -p "$dir"
+        if [ -L "$target" ]; then
+            rm -f "$target"
+        fi
+        cp "$src" "$target"
+        chmod 755 "$target"
+    ' _ "$_iwe_dir" "$WRAPPER_SCRIPT" "$_iwe_target"
+}
+
+add_path_to_rc_file() {
+    _rc_target="$1"
+    _rc_line="$2"
+    _rc_dir="$(dirname -- "$_rc_target")"
+    [ -d "$_rc_dir" ] || mkdir -p "$_rc_dir" 2>/dev/null || return 1
+    if [ -f "$_rc_target" ]; then
+        if grep -v '^[[:space:]]*#' "$_rc_target" 2>/dev/null | grep -Fqs -- "$_rc_line" \
+            || grep -v '^[[:space:]]*#' "$_rc_target" 2>/dev/null | grep -Fqs -- "$INSTALL_DIR"; then
+            return 0
+        fi
+        [ -w "$_rc_target" ] || return 1
     fi
-    "$_iwe_cmd" cp "$WRAPPER_SCRIPT" "$_iwe_target" && "$_iwe_cmd" chmod 755 "$_iwe_target"
+    {
+        printf '\n# Added by %s installer\n' "$SCRIPT_NAME"
+        printf '%s\n' "$_rc_line"
+    } >> "$_rc_target" 2>/dev/null
 }
 
 USER_BIN_DIR="$(get_user_bin_dir || true)"
@@ -415,7 +440,7 @@ if [ "$EXPLICIT_INSTALL_DIR" -eq 1 ]; then
     fi
     INSTALLED_PATH="${INSTALL_DIR%/}/$SCRIPT_NAME"
 else
-    if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
+    if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ] && dir_in_path "$PREFIX/bin"; then
         INSTALL_DIR="${PREFIX%/}/bin"
         install_wrapper_direct "$INSTALL_DIR"
         INSTALLED_PATH="${INSTALL_DIR%/}/$SCRIPT_NAME"
@@ -467,23 +492,51 @@ fi
 printf '%s\n' "✅ Installation completed successfully."
 printf '%s\n' "📍 Command installed at: $INSTALLED_PATH"
 
+NEEDS_PATH_RELOAD=0
+UPDATED_RC_FILE=""
+RC_EXPORT_LINE=""
+
 if ! dir_in_path "$INSTALL_DIR"; then
+    NEEDS_PATH_RELOAD=1
     _shell_name="$(basename -- "${SHELL:-sh}")"
-    case "$_shell_name" in
-        zsh)  _rc_file="~/.zshrc" ;;
-        bash) _rc_file="~/.bashrc" ;;
-        fish) _rc_file="~/.config/fish/config.fish" ;;
-        *)    _rc_file="~/.profile" ;;
-    esac
-    printf '\n%s\n' "⚠️ $INSTALL_DIR is not currently in your PATH."
-    if [ "$_shell_name" = "fish" ]; then
-        printf '%s\n' "   Add it by running:"
-        printf '   fish_add_path %s\n' "$(shell_quote "$INSTALL_DIR")"
+    if [ -n "${HOME:-}" ] && [ "$INSTALL_DIR" = "${HOME%/}/.local/bin" ]; then
+        _posix_export_line='export PATH="$HOME/.local/bin:$PATH"'
+    elif [ -n "${HOME:-}" ] && [ "$INSTALL_DIR" = "${HOME%/}/bin" ]; then
+        _posix_export_line='export PATH="$HOME/bin:$PATH"'
     else
-        printf '%s\n' "   Add it to $_rc_file:"
-        printf '   export PATH="%s:$PATH"\n' "$INSTALL_DIR"
-        printf '%s\n' "   Then restart your shell or run: source $_rc_file"
+        _posix_export_line="export PATH=$(shell_quote "$INSTALL_DIR"):\"\$PATH\""
     fi
+
+    case "$_shell_name" in
+        fish)
+            RC_EXPORT_LINE="fish_add_path $(shell_quote "$INSTALL_DIR")"
+            _rc_display="~/.config/fish/config.fish"
+            if [ -n "${HOME:-}" ] && add_path_to_rc_file "$HOME/.config/fish/config.fish" "$RC_EXPORT_LINE"; then
+                UPDATED_RC_FILE="$HOME/.config/fish/config.fish"
+            fi
+            ;;
+        zsh)
+            RC_EXPORT_LINE="$_posix_export_line"
+            _rc_display="~/.zshrc"
+            if [ -n "${HOME:-}" ] && add_path_to_rc_file "$HOME/.zshrc" "$RC_EXPORT_LINE"; then
+                UPDATED_RC_FILE="$HOME/.zshrc"
+            fi
+            ;;
+        bash)
+            RC_EXPORT_LINE="$_posix_export_line"
+            _rc_display="~/.bashrc"
+            if [ -n "${HOME:-}" ] && add_path_to_rc_file "$HOME/.bashrc" "$RC_EXPORT_LINE"; then
+                UPDATED_RC_FILE="$HOME/.bashrc"
+            fi
+            ;;
+        *)
+            RC_EXPORT_LINE="$_posix_export_line"
+            _rc_display="~/.profile"
+            if [ -n "${HOME:-}" ] && add_path_to_rc_file "$HOME/.profile" "$RC_EXPORT_LINE"; then
+                UPDATED_RC_FILE="$HOME/.profile"
+            fi
+            ;;
+    esac
 fi
 
 RESOLVED_CMD="$(command -v "$SCRIPT_NAME" 2>/dev/null || true)"
@@ -492,7 +545,20 @@ if [ -n "$RESOLVED_CMD" ] && ! same_file_path "$RESOLVED_CMD" "$INSTALLED_PATH";
     printf '%s\n' "   It may shadow the newly installed wrapper at: $INSTALLED_PATH"
 fi
 
-printf '\n%s\n' "🔄 You can now use the tool globally by running:"
+if [ "$NEEDS_PATH_RELOAD" -eq 1 ]; then
+    printf '\n%s\n' "⚠️ $INSTALL_DIR is not in your current shell's PATH yet."
+    if [ -n "$UPDATED_RC_FILE" ]; then
+        printf '%s\n' "   Added it to $UPDATED_RC_FILE so future terminals will find '$SCRIPT_NAME' automatically."
+        printf '%s\n' "   To use '$SCRIPT_NAME' in THIS terminal right now, run:"
+        printf '       %s\n' "$RC_EXPORT_LINE"
+    else
+        printf '%s\n' "   Add it to $_rc_display:"
+        printf '       %s\n' "$RC_EXPORT_LINE"
+        printf '%s\n' "   Then restart your shell or run: source $_rc_display"
+    fi
+fi
+
+printf '\n%s\n' "🔄 Usage:"
 printf '%s\n' "    $SCRIPT_NAME --help"
 printf '%s\n' "    $SCRIPT_NAME --url https://example.com --engine HybridAnalysis"
 
