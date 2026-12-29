@@ -20,6 +20,14 @@ class InvalidURLError(ScannerError):
 class APIError(ScannerError):
   "Raised when an API request fails"
 
-  def __init__(self, message: str, status_code: int = None):
+  def __init__(
+    self,
+    message: str,
+    status_code: int = None,
+    response_body: str = None,
+    validation_errors: list = None,
+  ):
     super().__init__(message)
     self.status_code = status_code
+    self.response_body = response_body
+    self.validation_errors = validation_errors

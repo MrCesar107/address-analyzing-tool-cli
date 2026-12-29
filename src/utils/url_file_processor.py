@@ -37,7 +37,7 @@ class URLFileProcessor:
 
   def _read_urls(self, file_path: str) -> None:
     try:
-      with open(file_path, 'r', encoding='utf-8') as file:
+      with open(file_path, 'r', encoding='utf-8-sig') as file:
         self.urls = [url.strip() for url in file.readlines() if url.strip()]
       logger.info(f"{len(self.urls)} URLs read from file")
     except Exception as e:
@@ -60,7 +60,7 @@ class URLFileProcessor:
       self._read_control_file()
 
   def _create_new_control_file(self) -> None:
-    with open(self.control_file, 'w', encoding='utf-8') as file:
+    with open(self.control_file, 'w', newline='', encoding='utf-8') as file:
       writer = csv.writer(file)
 
       for url in self.urls:
@@ -68,8 +68,10 @@ class URLFileProcessor:
           try:
             result = scanner.scan_url(url)
             scan_id = result.get('id')
-            completed = str(result.get('completed', result.get('finished', False))).lower()
-            writer.writerow([engine_name, url, scan_id, "false"])
+            if not scan_id:
+              raise ValueError(f"Missing scan id in {engine_name} response for {url}")
+            completed = bool(result.get('completed', result.get('finished', False)))
+            writer.writerow([engine_name, url, scan_id, str(completed).lower()])
             self.control_urls.append([engine_name, url, scan_id, completed])
           except Exception as e:
             logger.error(f"Error while scanning {url} with {engine_name}: {str(e)}")
@@ -84,28 +86,34 @@ class URLFileProcessor:
       for row in reader:
         if len(row) == 4:
           engine, url, scan_id, state = row
-          state = state.lower() == 'true'
+          if scan_id != "error":
+            state = state.lower() == 'true'
           self.control_urls.append([engine, url, scan_id, state])
 
   def _check_scan_status(self) -> None:
     updated_control_urls = []
     all_completed = True
 
-    with open(self.control_file, 'w', encoding='utf-8') as file:
+    with open(self.control_file, 'w', newline='', encoding='utf-8') as file:
       writer = csv.writer(file)
 
       for entry in self.control_urls:
         engine, url, scan_id, state = entry
 
-        if not state and scan_id != "error":
+        if scan_id == "error":
+          writer.writerow([engine, url, scan_id, state])
+          updated_control_urls.append([engine, url, scan_id, state])
+          continue
+
+        if not state:
           try:
             result = self.scanners[engine].retrieve_scan_results(scan_id)
-            state = result.get('completed', result.get('finished', False))
+            state = bool(result.get('completed', result.get('finished', False)))
           except Exception as e:
             logger.error(f"Error verifying state for {url}: {str(e)}")
             state = False
 
-        writer.writerow([engine, url, scan_id, state])
+        writer.writerow([engine, url, scan_id, str(state).lower()])
         updated_control_urls.append([engine, url, scan_id, state])
         all_completed = all_completed and state
 
@@ -121,7 +129,7 @@ class URLFileProcessor:
 
     if engine == 'RecordedFuture':
       if isinstance(result, dict):
-        tasks = result.get('tasks', {})
+        tasks = result.get('tasks') or {}
         for task_id, task_data in tasks.items():
           if isinstance(task_data, dict):
             # Verify that the task_id starts with the provided scan_id
@@ -143,7 +151,7 @@ class URLFileProcessor:
           data['rf_urlscan1'] = 'No results'
           data['rf_urlscan1_score'] = 'No results'
     else:  # HybridAnalysis
-      scanners = result.get('scanners_v2', {})
+      scanners = result.get('scanners_v2') or {}
       for scanner_name, scanner_data in scanners.items():
         if isinstance(scanner_data, dict):
           data[f'ha_{scanner_name}'] = scanner_data.get('status', 'No results')
@@ -192,10 +200,15 @@ class URLFileProcessor:
     # Convert dictionary to list for writing
     results_data = list(url_results.values())
 
-    # Define the order of columns
+    if not results_data:
+      logger.warning("No completed scan results to write.")
+      return
+
+    # Define the order of columns using the union of keys across all results
     base_headers = ['url', 'generated_at']
-    ha_headers = sorted([h for h in url_results[next(iter(url_results))].keys() if h.startswith('ha_')])
-    rf_headers = sorted([h for h in url_results[next(iter(url_results))].keys() if h.startswith('rf_')])
+    all_keys = {key for row in results_data for key in row.keys()}
+    ha_headers = sorted(h for h in all_keys if h.startswith('ha_'))
+    rf_headers = sorted(h for h in all_keys if h.startswith('rf_'))
 
     # Combine headers in desired order
     headers = base_headers + ha_headers + rf_headers
@@ -206,21 +219,34 @@ class URLFileProcessor:
     try:
       # Read the file if it exists
       existing_data = []
+      existing_headers = []
       if self.results_file.exists() and self.results_file.stat().st_size > 0:
         with open(self.results_file, 'r', newline='', encoding='utf-8') as file:
           reader = csv.DictReader(file)
+          existing_headers = reader.fieldnames or []
           existing_data = list(reader)
+
+      # Combine existing headers with new headers to preserve columns across runs
+      base_headers = ['url', 'generated_at']
+      all_header_set = set(existing_headers) | set(headers)
+      ha_headers = sorted(h for h in all_header_set if h.startswith('ha_'))
+      rf_headers = sorted(h for h in all_header_set if h.startswith('rf_'))
+      extra_headers = list(dict.fromkeys(
+        h for h in existing_headers + headers
+        if h not in base_headers and not h.startswith('ha_') and not h.startswith('rf_')
+      ))
+      merged_headers = base_headers + ha_headers + rf_headers + extra_headers
 
       # Combine existing data with new results
       all_results = existing_data + results
 
       # Write all results
       with open(self.results_file, 'w', newline='', encoding='utf-8') as file:
-        writer = csv.DictWriter(file, fieldnames=headers)
+        writer = csv.DictWriter(file, fieldnames=merged_headers)
         writer.writeheader()
 
         for row in all_results:
-          row_data = {header: row.get(header, 'No results') for header in headers}
+          row_data = {header: row.get(header, 'No results') for header in merged_headers}
           writer.writerow(row_data)
 
       logger.info(f"Results written in {self.results_file}")

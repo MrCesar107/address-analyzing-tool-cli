@@ -36,3 +36,20 @@ def test_validate_url_invalid(test_scanner):
     test_scanner.base_url = "http://example.com"
     with pytest.raises(InvalidURLError):
         test_scanner.validate_url("not-a-url")
+
+
+@pytest.mark.parametrize(
+    "rejected_url",
+    [
+        "http://www.example.com",
+        "ftp://example.com/resource",
+        "https://127.0.0.1",
+        "https://192.168.1.1",
+        "https://10.0.0.1",
+        "",
+    ],
+)
+def test_validate_url_rejects_non_https_and_private_ips(test_scanner, rejected_url):
+    """Test URL validation enforces HTTPS-only and rejects private/loopback IPs."""
+    with pytest.raises(InvalidURLError):
+        test_scanner.validate_url(rejected_url)
