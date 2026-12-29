@@ -13,9 +13,12 @@ import time
 from datetime import datetime
 import pytz
 from ..core.logger import logger
-from ..core.exceptions import ScannerError
+from ..core.exceptions import APIError, ScannerError
 
 class URLFileProcessor:
+  PERMANENT_POLL_ERROR_CODES = {400, 401, 403, 404}
+  RF_TERMINAL_STATUSES = {"reported", "completed", "failed"}
+
   def __init__(self, scanners: Dict, results_file: str = "scan_results.csv"):
     self.scanners = scanners
     self.results_file = Path(results_file)
@@ -23,6 +26,18 @@ class URLFileProcessor:
     self.urls = []
     self.control_urls = []
     self.file_control_check = False
+    self._cached_results: Dict = {}
+
+  @classmethod
+  def _is_scan_completed(cls, engine: str, result: Dict) -> bool:
+    if not isinstance(result, dict):
+      return False
+    if engine == 'RecordedFuture':
+      if result.get('completed'):
+        return True
+      status = str(result.get('status') or '').lower()
+      return status in cls.RF_TERMINAL_STATUSES
+    return bool(result.get('finished', result.get('completed', False)))
 
   def process_file(self, file_path: str) -> None:
     try:
@@ -70,7 +85,7 @@ class URLFileProcessor:
             scan_id = result.get('id')
             if not scan_id:
               raise ValueError(f"Missing scan id in {engine_name} response for {url}")
-            completed = bool(result.get('completed', result.get('finished', False)))
+            completed = self._is_scan_completed(engine_name, result)
             writer.writerow([engine_name, url, scan_id, str(completed).lower()])
             self.control_urls.append([engine_name, url, scan_id, completed])
           except Exception as e:
@@ -108,7 +123,16 @@ class URLFileProcessor:
         if not state:
           try:
             result = self.scanners[engine].retrieve_scan_results(scan_id)
-            state = bool(result.get('completed', result.get('finished', False)))
+            state = self._is_scan_completed(engine, result)
+            if state:
+              self._cached_results[(engine, scan_id)] = result
+          except APIError as e:
+            logger.error(f"Error verifying state for {url}: {str(e)}")
+            if e.status_code in self.PERMANENT_POLL_ERROR_CODES:
+              writer.writerow([engine, url, "error", str(e)])
+              updated_control_urls.append([engine, url, "error", str(e)])
+              continue
+            state = False
           except Exception as e:
             logger.error(f"Error verifying state for {url}: {str(e)}")
             state = False
@@ -130,20 +154,23 @@ class URLFileProcessor:
     if engine == 'RecordedFuture':
       if isinstance(result, dict):
         tasks = result.get('tasks') or {}
-        for task_id, task_data in tasks.items():
-          if isinstance(task_data, dict):
-            # Verify that the task_id starts with the provided scan_id
-            if scan_id and not task_id.startswith(scan_id):
-              continue
+        if isinstance(tasks, dict):
+          for task_id, task_data in tasks.items():
+            if isinstance(task_data, dict):
+              # Verify that the task_id starts with the provided scan_id
+              if scan_id and not task_id.startswith(scan_id):
+                continue
 
-            status = task_data.get('status', 'No results')
-            score = task_data.get('score', 'No results')
-            # Extract the engine name from the task_id
-            engine_name = task_id.split('-')[-1]
-            data[f'rf_{engine_name}'] = status
-            data[f'rf_{engine_name}_score'] = score
-        # If there are no tasks, add empty columns for RecordedFuture
-        if not tasks:
+              status = task_data.get('status')
+              score = task_data.get('score')
+              status = 'No results' if status is None else status
+              score = 'No results' if score is None else score
+              # Extract the engine name from the task_id
+              engine_name = task_id.split('-')[-1]
+              data[f'rf_{engine_name}'] = status
+              data[f'rf_{engine_name}_score'] = score
+        # If no RecordedFuture task data was extracted, add empty default columns
+        if not data:
           data['rf_behavioral1'] = 'No results'
           data['rf_behavioral1_score'] = 'No results'
           data['rf_static1'] = 'No results'
@@ -152,11 +179,13 @@ class URLFileProcessor:
           data['rf_urlscan1_score'] = 'No results'
     else:  # HybridAnalysis
       scanners = result.get('scanners_v2') or {}
-      for scanner_name, scanner_data in scanners.items():
-        if isinstance(scanner_data, dict):
-          data[f'ha_{scanner_name}'] = scanner_data.get('status', 'No results')
-        else:
-          data[f'ha_{scanner_name}'] = scanner_data
+      if isinstance(scanners, dict):
+        for scanner_name, scanner_data in scanners.items():
+          if isinstance(scanner_data, dict):
+            status = scanner_data.get('status')
+            data[f'ha_{scanner_name}'] = 'No results' if status is None else status
+          else:
+            data[f'ha_{scanner_name}'] = 'No results' if scanner_data is None else scanner_data
 
     return data
 
@@ -169,7 +198,9 @@ class URLFileProcessor:
       engine, url, scan_id, state = entry
       if engine == 'RecordedFuture' and state and scan_id != "error":
         try:
-          result = self.scanners[engine].retrieve_scan_results(scan_id)
+          result = self._cached_results.get((engine, scan_id))
+          if result is None:
+            result = self.scanners[engine].retrieve_scan_results(scan_id)
           scan_data = self._extract_scan_data(engine, result, scan_id)
           if url not in url_results:
             url_results[url] = {
@@ -185,7 +216,9 @@ class URLFileProcessor:
       engine, url, scan_id, state = entry
       if engine == 'HybridAnalysis' and state and scan_id != "error":
         try:
-          result = self.scanners[engine].retrieve_scan_results(scan_id)
+          result = self._cached_results.get((engine, scan_id))
+          if result is None:
+            result = self.scanners[engine].retrieve_scan_results(scan_id)
           scan_data = self._extract_scan_data(engine, result)
 
           if url not in url_results:

@@ -5,7 +5,7 @@ import pytest
 import requests
 from unittest.mock import MagicMock, patch
 from src.scanners.hybrid_analysis import HybridAnalysisScanner
-from src.core.exceptions import APIError, InvalidURLError
+from src.core.exceptions import APIError, ConfigurationError, InvalidURLError
 
 
 @pytest.fixture
@@ -219,3 +219,20 @@ def test_retrieve_scan_results_empty_scan_id(hybrid_analysis_scanner, empty_id):
             hybrid_analysis_scanner.retrieve_scan_results(empty_id)
 
     mock_get.assert_not_called()
+
+
+def test_missing_api_key_raises_configuration_error():
+    """Test missing HybridAnalysis api_key omits header and raises ConfigurationError on call."""
+    scanner = HybridAnalysisScanner(api_key=None, base_url="https://hybrid-analysis.com/api/v2")
+    assert "api-key" not in scanner.session.headers
+
+    with patch.object(scanner.session, "post") as mock_post, \
+         patch.object(scanner.session, "get") as mock_get:
+        with pytest.raises(ConfigurationError):
+            scanner.scan_url("https://example.com")
+        with pytest.raises(ConfigurationError):
+            scanner.retrieve_scan_results("scan123")
+
+    mock_post.assert_not_called()
+    mock_get.assert_not_called()
+

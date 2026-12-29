@@ -6,7 +6,7 @@
 # =========================================
 
 from abc import ABC, abstractmethod
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 import requests
 import validators
 from requests.adapters import HTTPAdapter
@@ -26,8 +26,9 @@ class BaseScanner(ABC):
         retries = Retry(
             total=3,
             backoff_factor=1,
-            status_forcelist=[500, 502, 503, 504],
+            status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["HEAD", "GET", "POST"],
+            respect_retry_after_header=True,
         )
         adapter = HTTPAdapter(max_retries=retries)
         session.mount("https://", adapter)
@@ -49,6 +50,35 @@ class BaseScanner(ABC):
             )
 
     @staticmethod
+    def _normalize_url(url: str) -> str:
+        """Normalize URL (IDN punycode host, IPv6 brackets, safe UTF-8 percent-encoding)."""
+        parts = urlsplit(url.strip())
+        hostname = parts.hostname or ""
+        try:
+            ascii_host = hostname.encode("idna").decode("ascii")
+        except UnicodeError:
+            ascii_host = hostname
+
+        if ":" in ascii_host and not ascii_host.startswith("["):
+            ascii_host = f"[{ascii_host}]"
+
+        netloc = ascii_host
+        if parts.username is not None:
+            userinfo = (
+                parts.username
+                if parts.password is None
+                else f"{parts.username}:{parts.password}"
+            )
+            netloc = f"{userinfo}@{netloc}"
+        if parts.port is not None:
+            netloc = f"{netloc}:{parts.port}"
+
+        path = quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
+        query = quote(parts.query, safe="=&/:@!$'()*+,;?-._~%")
+        fragment = quote(parts.fragment, safe="/:@!$&'()*+,;=?-._~%")
+        return urlunsplit((parts.scheme.lower(), netloc, path, query, fragment))
+
+    @staticmethod
     def _extract_error_details(response):
         """Extract (status_code, detail_message, validation_errors, raw_body) from an HTTP response."""
         if response is None:
@@ -62,7 +92,13 @@ class BaseScanner(ABC):
         try:
             payload = response.json()
             if isinstance(payload, dict):
-                detail_message = payload.get("message")
+                error_code = payload.get("error")
+                message = payload.get("message")
+                if error_code and message:
+                    detail_message = f"{error_code}: {message}"
+                else:
+                    detail_message = message or (str(error_code) if error_code else None)
+
                 raw_val_errors = payload.get("validation_errors")
                 if isinstance(raw_val_errors, list):
                     validation_errors = raw_val_errors

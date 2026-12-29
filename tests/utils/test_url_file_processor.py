@@ -273,3 +273,127 @@ def test_read_urls_strips_utf8_bom():
 
         processor._read_urls(urls_file)
         assert processor.urls == ["https://example.com", "https://example.org"]
+
+
+@pytest.mark.parametrize(
+    "rf_response",
+    [
+        {"status": "reported", "tasks": {}},
+        {"status": "failed"},
+        {"status": "pending", "completed": "2026-01-01T00:00:00Z"},
+    ],
+)
+def test_check_scan_status_recorded_future_terminal_states(rf_response):
+    """Verify RecordedFuture terminal states (reported, failed, completed timestamp) end polling."""
+    mock_scanners = {"RecordedFuture": MagicMock()}
+    mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = rf_response
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        processor = URLFileProcessor(scanners=mock_scanners)
+        processor.control_file = control_file_path
+        processor.control_urls = [["RecordedFuture", "https://example.com", "rf123", False]]
+
+        processor._check_scan_status()
+
+        assert processor.control_urls == [["RecordedFuture", "https://example.com", "rf123", True]]
+        assert processor.file_control_check is True
+
+
+def test_check_scan_status_permanent_4xx_stops_polling_while_5xx_retries():
+    """Verify permanent 4xx APIError marks entry as error while transient 5xx keeps retrying."""
+    from src.core.exceptions import APIError
+
+    mock_scanners = {
+        "RecordedFuture": MagicMock(),
+        "HybridAnalysis": MagicMock(),
+    }
+    mock_scanners["RecordedFuture"].retrieve_scan_results.side_effect = APIError(
+        "NOT_FOUND: Sample not found", 404
+    )
+    mock_scanners["HybridAnalysis"].retrieve_scan_results.side_effect = APIError(
+        "Service unavailable", 503
+    )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        processor = URLFileProcessor(scanners=mock_scanners)
+        processor.control_file = control_file_path
+        processor.control_urls = [
+            ["RecordedFuture", "https://example.com", "rf_missing", False],
+            ["HybridAnalysis", "https://example.com", "ha_temp", False],
+        ]
+
+        processor._check_scan_status()
+
+        assert processor.control_urls[0][2] == "error"
+        assert "NOT_FOUND" in processor.control_urls[0][3]
+        assert processor.control_urls[1] == ["HybridAnalysis", "https://example.com", "ha_temp", False]
+        assert processor.file_control_check is False
+
+
+def test_generate_results_reuses_cached_poll_results():
+    """Verify _generate_results reuses cached results from _check_scan_status without duplicate GETs."""
+    from pathlib import Path
+
+    mock_scanners = {"RecordedFuture": MagicMock()}
+    mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = {
+        "status": "reported",
+        "completed": "2026-01-01T00:00:00Z",
+        "tasks": {"rf1-static1": {"status": "reported", "score": 0}},
+    }
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        control_file_path = os.path.join(temp_dir, "urls_control.txt")
+        results_path = Path(temp_dir) / "scan_results.csv"
+        processor = URLFileProcessor(scanners=mock_scanners, results_file=str(results_path))
+        processor.control_file = control_file_path
+        processor.control_urls = [["RecordedFuture", "https://example.com", "rf1", False]]
+
+        processor._check_scan_status()
+        processor._generate_results()
+
+        # retrieve_scan_results called only once (during polling), not duplicated in _generate_results
+        mock_scanners["RecordedFuture"].retrieve_scan_results.assert_called_once_with("rf1")
+        with open(results_path, 'r', newline='', encoding='utf-8') as f:
+            rows = list(csv.DictReader(f))
+            assert len(rows) == 1
+            assert rows[0]["rf_static1"] == "reported"
+            assert rows[0]["rf_static1_score"] == "0"
+
+
+def test_extract_scan_data_recorded_future_null_score_zero_and_mismatch():
+    """Verify score=0 is preserved, score=None becomes 'No results', and mismatched tasks fall back."""
+    processor = URLFileProcessor(scanners={})
+
+    extracted = processor._extract_scan_data(
+        "RecordedFuture",
+        {
+            "tasks": {
+                "rf1-behavioral1": {"status": "reported", "score": 0},
+                "rf1-static1": {"status": "reported", "score": None},
+            }
+        },
+        scan_id="rf1",
+    )
+    assert extracted == {
+        "rf_behavioral1": "reported",
+        "rf_behavioral1_score": 0,
+        "rf_static1": "reported",
+        "rf_static1_score": "No results",
+    }
+
+    fallback = processor._extract_scan_data(
+        "RecordedFuture",
+        {"tasks": {"other_id-static1": {"status": "reported", "score": 5}}},
+        scan_id="rf1",
+    )
+    assert fallback == {
+        "rf_behavioral1": "No results",
+        "rf_behavioral1_score": "No results",
+        "rf_static1": "No results",
+        "rf_static1_score": "No results",
+        "rf_urlscan1": "No results",
+        "rf_urlscan1_score": "No results",
+    }
+

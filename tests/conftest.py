@@ -28,7 +28,7 @@ def valid_api_key():
 @pytest.fixture
 def base_url():
     """Fixture for a base URL."""
-    return "https://sandbox.recordedfuture.com"
+    return "https://sandbox.recordedfuture.com/api/v0"
 
 @pytest.fixture
 def valid_url():

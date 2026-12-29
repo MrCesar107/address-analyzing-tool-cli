@@ -5,53 +5,94 @@
 # GNU GPL3 License
 # =========================================
 
+from src.config.settings import settings
 from src.scanners.base_scanner import BaseScanner
-from src.core.exceptions import APIError
+from src.core.exceptions import APIError, ConfigurationError
 from src.core.logger import logger
-import json
 import requests
 
 class RecordedFutureScanner(BaseScanner):
-  def __init__(self, api_key: str, base_url: str):
+  def __init__(self, api_key: str, base_url: str, timeout: int = settings.REQUEST_TIMEOUT):
     super().__init__(api_key, base_url)
-    self.session.headers.update(
-      {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-    )
+    self.timeout = timeout
+    headers = {"Accept": "application/json"}
+    if self.api_key:
+      headers["Authorization"] = f"Bearer {self.api_key}"
+    self.session.headers.update(headers)
+
+  def _ensure_api_key(self) -> None:
+    if not self.api_key or not str(self.api_key).strip():
+      raise ConfigurationError("RecordedFuture API key is not configured.")
 
   def scan_url(self, url: str) -> dict:
-    self.validate_url(url)
-    logger.info(f"Scanning URL with RecordedFuture engine: {url}")
+    self._ensure_api_key()
+    cleaned_url = url.strip() if isinstance(url, str) else url
+    self.validate_url(cleaned_url)
+    normalized_url = self._normalize_url(cleaned_url)
+    logger.info(f"Scanning URL with RecordedFuture engine: {normalized_url}")
 
     try:
       response = self.session.post(
-          f"{self.base_url}/samples", 
-          data=json.dumps({"url": url}),
-          timeout=30  # 30 seconds timeout for the entire request
+          f"{self.base_url}/samples",
+          json={"kind": "url", "url": normalized_url},
+          timeout=self.timeout,
       )
       response.raise_for_status()
       return response.json()
     except requests.exceptions.Timeout as e:
-      logger.error(f"RecordedFuture scan timeout for {url}: {str(e)}")
-      raise APIError("Request timed out while contacting RecordedFuture API.", None)
+      logger.error(f"RecordedFuture scan timeout for {normalized_url}: {str(e)}")
+      raise APIError(
+          f"Request timed out while contacting RecordedFuture API for {normalized_url}.",
+          None,
+      )
     except requests.exceptions.RequestException as e:
-      logger.error(f"Error in RecordedFuture scanning for {url}: {str(e)}")
-      status_code = getattr(e.response, "status_code", None) if hasattr(e, "response") else None
-      raise APIError(str(e), status_code)
+      status_code, detail, val_errors, raw_body = self._extract_error_details(
+          getattr(e, "response", None)
+      )
+      error_msg = (
+          f"RecordedFuture API error (status={status_code}) for '{normalized_url}': "
+          f"{detail or str(e)}"
+      )
+      logger.error(error_msg)
+      raise APIError(
+          error_msg,
+          status_code,
+          response_body=raw_body,
+          validation_errors=val_errors,
+      )
 
   def retrieve_scan_results(self, scan_id: str) -> dict:
-    logger.info(f"Retrieving RecordedFuture scanning results")
+    self._ensure_api_key()
+    if not scan_id or not str(scan_id).strip():
+      raise APIError("Invalid RecordedFuture scan_id: scan_id cannot be empty.", None)
+
+    logger.info(f"Retrieving RecordedFuture scanning results for scan_id: {scan_id}")
 
     try:
       response = self.session.get(
           f"{self.base_url}/samples/{scan_id}/summary",
-          timeout=30  # 30 seconds timeout for the entire request
+          timeout=self.timeout,
       )
       response.raise_for_status()
       return response.json()
     except requests.exceptions.Timeout as e:
       logger.error(f"Timeout retrieving RecordedFuture scan results for {scan_id}: {str(e)}")
-      raise APIError("Request timed out while retrieving RecordedFuture scan results.", None)
+      raise APIError(
+          f"Request timed out while retrieving RecordedFuture scan results for {scan_id}.",
+          None,
+      )
     except requests.exceptions.RequestException as e:
-      logger.error(f"Error retrieving RecordedFuture scan results for {scan_id}: {str(e)}")
-      status_code = getattr(e.response, "status_code", None) if hasattr(e, "response") else None
-      raise APIError(str(e), status_code)
+      status_code, detail, val_errors, raw_body = self._extract_error_details(
+          getattr(e, "response", None)
+      )
+      error_msg = (
+          f"RecordedFuture API error retrieving scan '{scan_id}' (status={status_code}): "
+          f"{detail or str(e)}"
+      )
+      logger.error(error_msg)
+      raise APIError(
+          error_msg,
+          status_code,
+          response_body=raw_body,
+          validation_errors=val_errors,
+      )

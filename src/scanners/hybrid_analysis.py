@@ -5,10 +5,9 @@
 # GNU GPL3 License
 # =========================================
 
-from urllib.parse import quote, urlsplit, urlunsplit
 from src.config.settings import settings
 from src.scanners.base_scanner import BaseScanner
-from src.core.exceptions import APIError
+from src.core.exceptions import APIError, ConfigurationError
 from src.core.logger import logger
 import requests
 
@@ -16,38 +15,20 @@ class HybridAnalysisScanner(BaseScanner):
   def __init__(self, api_key: str, base_url: str, timeout: int = settings.REQUEST_TIMEOUT):
     super().__init__(api_key, base_url)
     self.timeout = timeout
-    self.session.headers.update({
-      "api-key": self.api_key,
+    headers = {
       "User-Agent": "Falcon Sandbox",
       "Accept": "application/json",
-    })
+    }
+    if self.api_key:
+      headers["api-key"] = self.api_key
+    self.session.headers.update(headers)
 
-  @staticmethod
-  def _normalize_url(url: str) -> str:
-    """Normalize URL for Hybrid Analysis (IDN punycode host + safe UTF-8 percent-encoding)."""
-    parts = urlsplit(url.strip())
-    hostname = parts.hostname or ""
-    try:
-      ascii_host = hostname.encode("idna").decode("ascii")
-    except UnicodeError:
-      ascii_host = hostname
-
-    if ":" in ascii_host and not ascii_host.startswith("["):
-      ascii_host = f"[{ascii_host}]"
-
-    netloc = ascii_host
-    if parts.username is not None:
-      userinfo = parts.username if parts.password is None else f"{parts.username}:{parts.password}"
-      netloc = f"{userinfo}@{netloc}"
-    if parts.port is not None:
-      netloc = f"{netloc}:{parts.port}"
-
-    path = quote(parts.path, safe="/:@!$&'()*+,;=-._~%")
-    query = quote(parts.query, safe="=&/:@!$'()*+,;?-._~%")
-    fragment = quote(parts.fragment, safe="/:@!$&'()*+,;=?-._~%")
-    return urlunsplit((parts.scheme.lower(), netloc, path, query, fragment))
+  def _ensure_api_key(self) -> None:
+    if not self.api_key or not str(self.api_key).strip():
+      raise ConfigurationError("HybridAnalysis API key is not configured.")
 
   def scan_url(self, url: str) -> dict:
+    self._ensure_api_key()
     cleaned_url = url.strip() if isinstance(url, str) else url
     self.validate_url(cleaned_url)
     normalized_url = self._normalize_url(cleaned_url)
@@ -86,6 +67,7 @@ class HybridAnalysisScanner(BaseScanner):
       )
 
   def retrieve_scan_results(self, scan_id: str) -> dict:
+    self._ensure_api_key()
     if not scan_id or not str(scan_id).strip():
       raise APIError("Invalid HybridAnalysis scan_id: scan_id cannot be empty.", None)
 
