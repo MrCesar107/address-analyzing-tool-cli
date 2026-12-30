@@ -11,7 +11,6 @@ from typing import Any, Dict, List, Set
 import schedule
 import time
 from datetime import datetime
-import pytz
 from ..config.settings import settings
 from ..core.logger import logger
 from ..core.exceptions import APIError
@@ -22,6 +21,7 @@ class URLFileProcessor:
   RF_TERMINAL_STATUSES = {"reported", "completed", "failed"}
   HA_PENDING_STATUSES = {"in-queue", "in-progress"}
   FAILED_SCAN_VALUE = "Failed scan"
+  BASE_HEADERS = ("url", "generated_at", "timestamp", "scan_status")
 
   def __init__(
     self,
@@ -358,9 +358,15 @@ class URLFileProcessor:
       logger.warning("No completed scan results to write.")
       return
 
-    run_timestamp = int(datetime.now(pytz.timezone("America/Mexico_City")).timestamp())
+    run_datetime = datetime.now(settings.TIMEZONE)
+    run_timestamp = int(run_datetime.timestamp())
+    formatted_timestamp = run_datetime.strftime(settings.TIMESTAMP_FORMAT)
     url_results: Dict[str, Dict[str, Any]] = {
-      url: {'url': url, 'generated_at': run_timestamp}
+      url: {
+        'url': url,
+        'generated_at': run_timestamp,
+        'timestamp': formatted_timestamp,
+      }
       for url in ordered_urls
     }
     url_errors: Dict[str, List[str]] = {url: [] for url in ordered_urls}
@@ -371,7 +377,11 @@ class URLFileProcessor:
     for entry in self.control_urls:
       engine, url, scan_id, state = entry
       if url not in url_results:
-        url_results[url] = {'url': url, 'generated_at': run_timestamp}
+        url_results[url] = {
+          'url': url,
+          'generated_at': run_timestamp,
+          'timestamp': formatted_timestamp,
+        }
         url_errors[url] = []
         url_failed_engines[url] = set()
         url_timed_out_engines[url] = set()
@@ -427,7 +437,7 @@ class URLFileProcessor:
       failed_engines_by_row.append(failed_engines)
 
     # Define the order of columns using the union of keys across all results
-    base_headers = ['url', 'generated_at', 'scan_status']
+    base_headers = list(self.BASE_HEADERS)
     all_keys = {key for row in results_data for key in row.keys()}
     ha_headers = sorted(h for h in all_keys if h.startswith('ha_'))
     rf_headers = sorted(h for h in all_keys if h.startswith('rf_'))
@@ -453,7 +463,7 @@ class URLFileProcessor:
           existing_data = list(reader)
 
       # Combine existing headers with new headers to preserve columns across runs
-      base_headers = ['url', 'generated_at', 'scan_status']
+      base_headers = list(self.BASE_HEADERS)
       all_header_set = set(existing_headers) | set(headers)
       ha_headers = sorted(h for h in all_header_set if h.startswith('ha_'))
       rf_headers = sorted(h for h in all_header_set if h.startswith('rf_'))
@@ -481,7 +491,7 @@ class URLFileProcessor:
             val = row.get(header)
             if header == 'errors':
               row_data[header] = '' if val is None else val
-            elif header == 'scan_status':
+            elif header in ('scan_status', 'timestamp'):
               row_data[header] = 'N/A' if (val is None or val == '') else val
             else:
               row_data[header] = 'No results' if (val is None or val == '') else val
@@ -493,7 +503,7 @@ class URLFileProcessor:
             val = row.get(header)
             if header == 'errors':
               row_data[header] = '' if val is None else val
-            elif header == 'scan_status':
+            elif header in ('scan_status', 'timestamp'):
               row_data[header] = 'N/A' if (val is None or val == '') else val
             elif val is not None and val != '':
               row_data[header] = val

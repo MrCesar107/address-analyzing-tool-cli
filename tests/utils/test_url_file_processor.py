@@ -1,10 +1,14 @@
 """Tests for URLFileProcessor using real file operations."""
-import pytest
-import tempfile
-import os
 import csv
+import os
+import re
+import tempfile
+from datetime import datetime
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+import pytest
+import pytz
+from src.config.settings import settings
 from src.utils.url_file_processor import URLFileProcessor
 
 
@@ -791,9 +795,10 @@ def test_write_results_appends_history_with_exact_x_rows_per_run():
             rows = list(csv.DictReader(f))
             assert len(rows) == 2
 
-            # Historical Run 1 row preserved with legacy scan_status='N/A' and empty errors
+            # Historical Run 1 row preserved with legacy scan_status='N/A', timestamp='N/A', and empty errors
             assert rows[0]["url"] == "https://target.example.com"
             assert rows[0]["generated_at"] == "1700000000"
+            assert rows[0]["timestamp"] == "N/A"
             assert rows[0]["scan_status"] == "N/A"
             assert rows[0]["ha_crowdstrike_ml"] == "no-result"
             assert rows[0]["rf_static1_score"] == "0"
@@ -801,6 +806,11 @@ def test_write_results_appends_history_with_exact_x_rows_per_run():
 
             # New Run 2 row appended below, inheriting 'Failed scan' on ha_crowdstrike_ml
             assert rows[1]["url"] == "https://target.example.com"
+            assert re.fullmatch(r"\d{2}/\d{2}/\d{2} \d{2}:\d{2}", rows[1]["timestamp"])
+            assert rows[1]["timestamp"] == datetime.fromtimestamp(
+                int(rows[1]["generated_at"]),
+                settings.TIMEZONE,
+            ).strftime(settings.TIMESTAMP_FORMAT)
             assert rows[1]["scan_status"] == "partial_failure"
             assert rows[1]["ha_crowdstrike_ml"] == "Failed scan"
             assert rows[1]["rf_static1"] == "reported"
@@ -890,4 +900,102 @@ def test_process_file_end_to_end_exact_x_rows_with_duplicates_and_failures():
             assert rows[2]["rf_static1_score"] == "Failed scan"
             assert "HybridAnalysis: 400 Bad Request" in rows[2]["errors"]
             assert "RecordedFuture: 400 Invalid URL" in rows[2]["errors"]
+
+            # All rows from the same batch share the same formatted America/Mexico_City timestamp
+            batch_timestamps = {r["timestamp"] for r in rows}
+            assert len(batch_timestamps) == 1
+            batch_timestamp = next(iter(batch_timestamps))
+            assert re.fullmatch(r"\d{2}/\d{2}/\d{2} \d{2}:\d{2}", batch_timestamp)
+            for row in rows:
+                expected_ts = datetime.fromtimestamp(
+                    int(row["generated_at"]),
+                    settings.TIMEZONE,
+                ).strftime(settings.TIMESTAMP_FORMAT)
+                assert row["timestamp"] == expected_ts
+
+
+def test_generate_results_writes_formatted_mexico_city_timestamp():
+    """Verify timestamp uses DD/MM/YY HH:MM in America/Mexico_City and aligns with generated_at."""
+    # 2026-12-30 01:49:00 UTC == 2026-12-29 19:49:00 CST (America/Mexico_City, UTC-6)
+    fixed_utc = datetime(2026, 12, 30, 1, 49, 0, tzinfo=pytz.UTC)
+    mock_scanners = {
+        "HybridAnalysis": MagicMock(),
+        "RecordedFuture": MagicMock(),
+    }
+    mock_scanners["HybridAnalysis"].retrieve_scan_results.return_value = {
+        "scanners_v2": {"virustotal": {"status": "clean"}}
+    }
+    mock_scanners["RecordedFuture"].retrieve_scan_results.return_value = {
+        "tasks": {"rf1-static1": {"status": "reported", "score": 1}}
+    }
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        results_path = Path(temp_dir) / "scan_results.csv"
+        processor = URLFileProcessor(scanners=mock_scanners, results_file=str(results_path))
+        processor.urls = ["https://first.example.com", "https://failed.example.com"]
+        processor.control_urls = [
+            ["HybridAnalysis", "https://first.example.com", "ha1", True],
+            ["RecordedFuture", "https://first.example.com", "rf1", True],
+            ["HybridAnalysis", "https://failed.example.com", "error", "400 Bad Request"],
+            ["RecordedFuture", "https://failed.example.com", "error", "400 Invalid URL"],
+        ]
+
+        with patch("src.utils.url_file_processor.datetime") as mock_datetime:
+            mock_datetime.now.side_effect = lambda tz=None: fixed_utc.astimezone(tz)
+            processor._generate_results()
+
+            mock_datetime.now.assert_called_once_with(settings.TIMEZONE)
+
+        with open(results_path, 'r', newline='', encoding='utf-8') as f:
+            reader = csv.DictReader(f)
+            assert reader.fieldnames is not None
+            assert reader.fieldnames[:4] == ["url", "generated_at", "timestamp", "scan_status"]
+            rows = list(reader)
+            assert len(rows) == 2
+            for row in rows:
+                assert row["timestamp"] == "29/12/26 19:49"
+                assert row["generated_at"] == str(int(fixed_utc.timestamp()))
+
+
+def test_write_results_preserves_existing_timestamp_on_subsequent_runs():
+    """Verify existing rows keep their original formatted timestamp when a new run appends."""
+    fixed_utc = datetime(2026, 12, 30, 1, 49, 0, tzinfo=pytz.UTC)
+    mock_scanners = {"HybridAnalysis": MagicMock()}
+    mock_scanners["HybridAnalysis"].retrieve_scan_results.return_value = {
+        "scanners_v2": {"virustotal": {"status": "clean"}}
+    }
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        results_path = Path(temp_dir) / "scan_results.csv"
+        with open(results_path, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(
+                f,
+                fieldnames=["url", "generated_at", "timestamp", "scan_status", "ha_virustotal"],
+            )
+            writer.writeheader()
+            writer.writerow({
+                "url": "https://earlier.example.com",
+                "generated_at": "1766931300",
+                "timestamp": "28/12/26 08:15",
+                "scan_status": "completed",
+                "ha_virustotal": "clean",
+            })
+
+        processor = URLFileProcessor(scanners=mock_scanners, results_file=str(results_path))
+        processor.urls = ["https://later.example.com"]
+        processor.control_urls = [
+            ["HybridAnalysis", "https://later.example.com", "ha2", True],
+        ]
+
+        with patch("src.utils.url_file_processor.datetime") as mock_datetime:
+            mock_datetime.now.side_effect = lambda tz=None: fixed_utc.astimezone(tz)
+            processor._generate_results()
+
+        with open(results_path, 'r', newline='', encoding='utf-8') as f:
+            rows = list(csv.DictReader(f))
+            assert len(rows) == 2
+            assert rows[0]["url"] == "https://earlier.example.com"
+            assert rows[0]["timestamp"] == "28/12/26 08:15"
+            assert rows[1]["url"] == "https://later.example.com"
+            assert rows[1]["timestamp"] == "29/12/26 19:49"
 
