@@ -19,7 +19,11 @@ class Settings:
   TIMEZONE: tzinfo = timezone("America/Mexico_City")
   REQUEST_TIMEOUT: int = 30
   MAX_RETRIES: int = 3
+  MAX_POLL_ERRORS: int = 3
   CACHE_TTL: int = 3600 #seconds
+  POLL_INTERVAL_SECONDS: int = 60
+  HA_GRACE_POLLS: int = 3
+  MAX_POLL_ATTEMPTS: int = 30
   AVAILABLE_ENGINES = ("RecordedFuture", "HybridAnalysis")
 
   @property

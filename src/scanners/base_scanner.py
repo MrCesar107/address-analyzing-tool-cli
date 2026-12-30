@@ -11,6 +11,7 @@ import requests
 import validators
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from src.config.settings import settings
 from src.core.exceptions import InvalidURLError
 
 
@@ -24,7 +25,7 @@ class BaseScanner(ABC):
         """Configure a requests session with retry logic and timeout."""
         session = requests.Session()
         retries = Retry(
-            total=3,
+            total=settings.MAX_RETRIES,
             backoff_factor=1,
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["HEAD", "GET", "POST"],
